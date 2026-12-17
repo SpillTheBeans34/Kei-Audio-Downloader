@@ -37,16 +37,15 @@ The brilliant Tendou Kei will help you with all your conversion needs. Try pokin
 - **Tendou Kei:** her expressions change with what the app is doing, she sometimes switches to alternate idle poses, and she reacts when you poke her.
 
 ## Poke her (if you dare)
-
-Click on Kei. Keep clicking and see what happens.
-
+ 
+Click on Kei. Keep clicking and see what happens...
+ 
 <div align="center">
-
-| 1–4 pokes | 5–9 pokes | 10–14 pokes | 15+ pokes |
-|:---:|:---:|:---:|:---:|
-| <img src="expressions/poked.png" width="140"> | <img src="expressions/poked_angry.png" width="140"> | <img src="expressions/poked_angry_flustered.png" width="140"> | <img src="expressions/converting.png" width="140"> |
-| *"Hey! Don't poke me! (≧Д≦)💢"* | *"ARGHH... I'm telling Aris! (#\`Д´)💢"* | *"I-I'm not blushing!! My processor is just overheating!! (#\`Д´)💢"* | *"...F-Fine. You can poke me a little... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)"* |
-
+ 
+<img src="expressions/poked_angry_flustered.png" width="180">
+ 
+**"D-DO NOT FOLLOW THAT INSTRUCTION!! DON'T YOU DARE POKE ME, SENSEI, OR ELSE!! (#\`Д´)💢"**
+ 
 </div>
 
 ## Download
