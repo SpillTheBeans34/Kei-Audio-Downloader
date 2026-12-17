@@ -15,10 +15,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install latest yt-dlp, PyInstaller and Pillow
+      - name: Install latest yt-dlp, spotDL, PyInstaller and Pillow
         run: |
           python -m pip install --upgrade pip
-          pip install -U "yt-dlp[default]" pyinstaller pillow
+          pip install -U "yt-dlp[default]" spotdl pyinstaller pillow
+          python -c "import yt_dlp, spotdl; print('yt-dlp', yt_dlp.version.__version__)"
 
       - name: Download FFmpeg
         shell: pwsh
@@ -36,10 +37,12 @@ jobs:
           .\deno\deno.exe --version
 
       - name: Build
-        run: pyinstaller --noconfirm --clean Kei_Audio_Converter.spec
+        run: pyinstaller --noconfirm --clean Kei_Audio_Downloader.spec
 
       - name: Upload the finished app
         uses: actions/upload-artifact@v4
         with:
-          name: Kei_Audio_Converter
-          path: dist/Kei_Audio_Converter
+          name: Kei_Audio_Downloader
+          # "dist" (not dist/Kei_Audio_Downloader) so the zip contains the
+          # Kei_Audio_Downloader folder itself: extracting gives one tidy folder
+          path: dist
