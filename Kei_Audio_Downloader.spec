@@ -3,7 +3,6 @@
 # Build with:   pyinstaller --noconfirm --clean Kei_Audio_Downloader.spec
 #
 # Bundles the expressions folder, kei.ico, ffmpeg.exe / ffprobe.exe and deno.exe into dist\Kei_Audio_Downloader\_internal,
-# so nothing needs copying by hand after a build.
 
 import os
 
