@@ -480,6 +480,9 @@ class DownloaderApp:
         # Set by the Cancel button, checked by the download thread's hooks
         self.cancel_event = threading.Event()
         self.thumbs_to_clean = []
+        self._pp_seen = set()          # (step, video, file) already logged
+        self._current_fmt = None
+        self._current_pos = ""         # "Song 3 of 36... " while working on a playlist song
 
         self.playlist_var = tk.BooleanVar(value=False)
         self.use_title_var = tk.BooleanVar(value=True)
@@ -1078,13 +1081,14 @@ class DownloaderApp:
             if self.current_video != title:
                 self.current_video = title
                 pos = self.playlist_position(info)
+                # status line uses "Song 3 of 36... ", the log uses "[3/36] "
+                idx = info.get("playlist_autonumber") or info.get("playlist_index")
+                n_total = info.get("n_entries") or info.get("playlist_count")
+                self._current_pos = f"Song {idx} of {n_total}... " if pos else ""
                 self.set_expression("downloading")
                 self.ui(self.start_preview, info.get("thumbnail"))
-                self.log(f"\n⏳⬇ {pos}Downloading: {title}... D-Don't rush me! (≧Д≦)")
-                if pos:
-                    self.set_status(f"Song {pos.strip(' []').replace('/', ' of ')}... Thank me later Sensei... Hey! Don't poke me! (≧Д≦)💢")
-                else:
-                    self.set_status("Downloading... Thank me later Sensei... Hey! Don't poke me! (≧Д≦)💢")
+                self.log(f"\n⏳⬇ {pos}Fetching: {title}... D-Don't rush me! (≧Д≦)")
+                self.set_status(f"{self._current_pos}Fetching... Thank me later Sensei... Hey! Don't poke me! (≧Д≦)💢")
                 self.set_progress(0)
 
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -1095,8 +1099,8 @@ class DownloaderApp:
 
         elif d["status"] == "finished":
             self.log(f"✔⬇ Got it! {self.current_video}... You're welcome, Sensei! (￣ー￣)")
-            self.log("⏳ Converting... H-Hey!! Don't tickle me while I'm doing this! (≧Д≦)💢")
-            self.set_status("I-I'm converting it now Sensei... (⁄ ⁄•⁄ω⁄•⁄ ⁄)")
+            self.log("⏳ Downloading... H-Hey!! Don't tickle me while I'm doing this! (≧Д≦)💢")
+            self.set_status(f"{self._current_pos}I-I'm downloading it now Sensei... (⁄ ⁄•⁄ω⁄•⁄ ⁄)")
             self.set_expression("converting")
 
     # Called by yt-dlp as each conversion step starts/finishes
@@ -1109,12 +1113,23 @@ class DownloaderApp:
         pp = d.get("postprocessor")
         info = d.get("info_dict", {})
         path = info.get("filepath") or info.get("filename")
-        if pp == "ExtractAudio" and str(path).lower().endswith(".wav"):
-            self.log(f"💾 Saved it here, Sensei... Don't lose it! {path} (¬_¬)")
-        elif pp == "ExtractAudio":
-            self.log(f"✔🎵 C-Converted! Not that it was hard or anything... {path} (￣^￣)")
+
+        # yt-dlp can report the same step twice: only react once
+        key = (pp, info.get("id"), path)
+        if key in self._pp_seen:
+            return
+        self._pp_seen.add(key)
+
+        title = info.get("title") or info.get("track") or "?"
+        if pp == "ExtractAudio" and self._current_fmt != "wav":
+            self.log("✔🎵 D-Downloaded! Not that it was hard or anything... (￣^￣)")
+        elif pp == "Metadata" and self._current_fmt == "wav":
+            # WAV has no cover art step, so this is its last step
+            self.log("💾 Saved, Sensei... Don't lose it! (¬_¬)")
+            self.log(f"[Downloaded: {title}]")
         elif pp == "EmbedThumbnail":
-            self.log(f"💾 Done, with cover art and everything! Praise me, Sensei... {path} (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
+            self.log("💾 Done, with cover art and everything! Praise me, Sensei... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
+            self.log(f"[Downloaded: {title}]")
             # cover art is inside the song now: the image files can go
             # (deleted at the end, so yt-dlp's own cleanup isn't disturbed)
             if path and os.path.isfile(path):
@@ -1143,7 +1158,7 @@ class DownloaderApp:
             self.cancel_event.set()
             self.cancel_btn.config(state=tk.DISABLED)
             self.log("\n🛑 W-Wait! Let me finish this step first, then I'll stop... Sheesh! (≧Д≦)💢")
-            self.set_status("S-Stopping... You could've said so earlier, Sensei! (；＿；)")
+            self.set_status(f"{self._current_pos}S-Stopping... You could've said so earlier, Sensei! (；＿；)")
 
     # -------------------------------------------------------------------------
     # Download
@@ -1228,6 +1243,9 @@ class DownloaderApp:
         self.current_video = None
         self.cancel_event.clear()
         self.thumbs_to_clean = []
+        self._pp_seen = set()
+        self._current_fmt = settings["fmt"]
+        self._current_pos = ""
         self.download_btn.config(state=tk.DISABLED)
         self.cancel_btn.config(state=tk.NORMAL)
         self._apply_expression("downloading")
@@ -1257,6 +1275,7 @@ class DownloaderApp:
             self.ui(self._download_done)
 
     def _download_done(self):
+        self.log("\n✔ Th-That's all done... I-I guess I could help with more songs... if you really need me, Sensei... (⁄ ⁄•⁄ω⁄•⁄ ⁄)")
         self.downloading = False
         self.download_btn.config(state=tk.NORMAL)
         self.cancel_btn.config(state=tk.DISABLED)
@@ -1589,7 +1608,7 @@ class DownloaderApp:
                 self.log(f"\n⏭ I skipped {logger.skipped} song(s) you already have... "
                          "Did you forget, Sensei?! (Settings → Skip songs I've already downloaded) (¬_¬)")
             self.log("\n🎉 Your conversion is complete Sensei... W-Will you reward me now...♡(⁄ ⁄•⁄ω⁄•⁄ ⁄)♡")
-            self.set_status("Conversion completed... Don't tell Aris about this... O-Okay... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
+            self.set_status("Download completed... Don't tell Aris about this... O-Okay... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
             self.set_expression("done")
             self.set_progress(100)
 
