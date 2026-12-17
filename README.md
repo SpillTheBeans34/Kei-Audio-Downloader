@@ -68,7 +68,7 @@ When updating, download the new release and replace your old folder. Your settin
 1. Paste a YouTube, YouTube Music or Spotify link into **URL**.
 2. Pick an **Output Location**.
 3. Choose a **Format**. MP3 is the default.
-4. For a YouTube playlist, tick **Playlist**. Spotify albums and playlists are detected automatically.
+4. Playlist links and Spotify albums/playlists are detected automatically. If your link is a song *inside* a playlist (`watch?v=…&list=…`), tick **Playlist** to get the whole playlist instead of just that song.
 5. Press **Download (≧Д≦)**.
 
 ### Spotify links
