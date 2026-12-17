@@ -30,6 +30,18 @@ def get_ffmpeg_path():
 
 
 FFMPEG_EXE = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+DENO_EXE = "deno.exe" if os.name == "nt" else "deno"
+
+
+def get_deno_path():
+    """Deno solves YouTube's JavaScript challenges (without it: HTTP 403).
+
+    Bundled into _internal/deno by the spec; ./deno next to the script when
+    running from source. Returns None if not found (yt-dlp then falls back
+    to a Deno on PATH, if any).
+    """
+    path = resource_path("deno", DENO_EXE)
+    return path if os.path.isfile(path) else None
 
 PREFERRED_OUTPUT = Path(r"E:\VeritasGaming\FLAC Converts")
 
@@ -78,7 +90,8 @@ class KeiLogger:
         pass
 
     def warning(self, msg):
-        pass
+        # Shown so silent problems (e.g. a skipped conversion) are visible
+        self.app.log(f"⚠ {msg}")
 
     def error(self, msg):
         self.errors.append(msg)
@@ -346,6 +359,17 @@ class DownloaderApp:
             self.log("⏳ Converting... H-Hey!! Don't tickle me while I'm doing this! (≧Д≦)💢")
             self.set_status("I-I'm converting it now Sensei... (⁄ ⁄•⁄ω⁄•⁄ ⁄)")
 
+    # Called by yt-dlp as each conversion step starts/finishes
+    def postprocessor_hook(self, d):
+        if d.get("status") != "finished":
+            return
+        pp = d.get("postprocessor")
+        path = d.get("info_dict", {}).get("filepath") or d.get("info_dict", {}).get("filename")
+        if pp == "ExtractAudio":
+            self.log(f"✔🎵 Converted: {path}")
+        elif pp == "EmbedThumbnail":
+            self.log(f"💾 Saved with cover art: {path}")
+
     # -------------------------------------------------------------------------
     # Download
     # -------------------------------------------------------------------------
@@ -466,15 +490,23 @@ class DownloaderApp:
             "noplaylist": not is_playlist,
             "restrictfilenames": False,
             "windowsfilenames": True,
-            "no_warnings": True,
+            "no_warnings": False,
             # keep going past broken playlist entries; errors are still
             # collected by the logger and reported at the end
             "ignoreerrors": True,
             "writethumbnail": True,
             "progress_hooks": [self.progress_hook],
+            "postprocessor_hooks": [self.postprocessor_hook],
             "logger": logger,
             "quiet": True,
         }
+
+        # JavaScript runtime for YouTube's challenges
+        deno = get_deno_path()
+        if deno:
+            ydl_opts["js_runtimes"] = {"deno": {"path": deno}}
+        else:
+            self.log("⚠ Deno not found next to the app, YouTube downloads may fail with HTTP 403")
 
         # YouTube login cookies
         if s["cookie_source"] == COOKIE_FILE_OPTION:
@@ -520,6 +552,15 @@ class DownloaderApp:
             self.log("\n💡 " + BOT_CHECK_HINT.replace("\n\n", "\n💡 "))
             self.set_status("YouTube thinks I'm a bot... H-How rude!! (≧Д≦)💢")
             self.show_error("YouTube bot check... Sensei!!", BOT_CHECK_HINT)
+        elif any("403" in e for e in logger.errors):
+            hint = (
+                "YouTube refused the download (HTTP 403).\n\n"
+                "Try: rebuild the app so it has the newest yt-dlp (GitHub → Actions → "
+                "Run workflow), pick a 'YouTube login cookies' option, or turn off your VPN."
+            )
+            self.log("\n💡 " + hint.replace("\n\n", "\n💡 "))
+            self.set_status("YouTube slammed the door on me... (；＿；)")
+            self.show_error("YouTube said no (403)... Sensei!!", hint)
         elif retcode or logger.errors:
             count = len(logger.errors)
             self.log(f"\n⚠ Done, but {count or 'some'} item(s) failed Sensei... check the log above (；＿；)")
