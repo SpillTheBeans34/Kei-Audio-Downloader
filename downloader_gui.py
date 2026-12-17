@@ -42,6 +42,20 @@ def default_output_dir():
     return Path.home() / "Music"
 
 
+# Where to get YouTube login cookies from. Browser names are what yt-dlp's
+# cookiesfrombrowser option expects (lower-cased).
+COOKIE_FILE_OPTION = "cookies.txt file"
+COOKIE_SOURCES = ["None", "Firefox", "Edge", "Chrome", "Brave", COOKIE_FILE_OPTION]
+
+BOT_CHECK_HINT = (
+    "YouTube wants proof you're not a bot.\n\n"
+    "Fix: pick a browser you're logged into YouTube with under "
+    "'YouTube login cookies' (Firefox works best; close the browser first), "
+    "or choose 'cookies.txt file' and select an exported cookies file.\n\n"
+    "If you're on a VPN, turning it off often helps too."
+)
+
+
 def clean_filename(name):
     """Make a user-typed filename safe for Windows and for yt-dlp templates."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(".")
@@ -108,6 +122,9 @@ class DownloaderApp:
         self.use_title_var = tk.BooleanVar(value=True)
         self.custom_name_var = tk.StringVar(value="")
 
+        self.cookie_source_var = tk.StringVar(value="None")
+        self.cookie_file_var = tk.StringVar(value="")
+
         # URL
         tk.Label(root, text="URL").pack()
         tk.Entry(root, textvariable=self.url_var, width=80).pack()
@@ -134,6 +151,26 @@ class DownloaderApp:
         self.custom_name_entry.pack()
 
         tk.Checkbutton(root, text="Playlist", variable=self.playlist_var).pack()
+
+        # Cookies (for YouTube's "Sign in to confirm you're not a bot")
+        cookie_frame = tk.Frame(root)
+        cookie_frame.pack(pady=5)
+
+        tk.Label(cookie_frame, text="YouTube login cookies").pack(side=tk.LEFT, padx=(0, 5))
+        self.cookie_box = ttk.Combobox(
+            cookie_frame,
+            textvariable=self.cookie_source_var,
+            values=COOKIE_SOURCES,
+            state="readonly",
+            width=16
+        )
+        self.cookie_box.pack(side=tk.LEFT)
+        self.cookie_box.bind("<<ComboboxSelected>>", self.update_cookie_state)
+
+        self.cookie_file_entry = tk.Entry(cookie_frame, textvariable=self.cookie_file_var, width=30)
+        self.cookie_file_entry.pack(side=tk.LEFT, padx=(5, 0))
+        self.cookie_file_btn = tk.Button(cookie_frame, text="Browse", command=self.browse_cookie_file)
+        self.cookie_file_btn.pack(side=tk.LEFT)
 
         # Middle row formatting
         controls_frame = tk.Frame(root)
@@ -205,6 +242,7 @@ class DownloaderApp:
         # Startup
         self.update_quality_options()
         self.update_name_state()
+        self.update_cookie_state()
         self.process_ui_queue()
 
         self.log("✔ Kei is standing by (＾▽＾)")
@@ -254,6 +292,19 @@ class DownloaderApp:
             self.folder_var.set(folder)
         else:
             messagebox.showerror("Error... SENSEI!!", "SENSEI!! Your output location is invalid... I-I was looking so hard and it stressed me out!! Please change your output directory... (；＿；)")
+
+    def update_cookie_state(self, event=None):
+        state = tk.NORMAL if self.cookie_source_var.get() == COOKIE_FILE_OPTION else tk.DISABLED
+        self.cookie_file_entry.config(state=state)
+        self.cookie_file_btn.config(state=state)
+
+    def browse_cookie_file(self):
+        path = filedialog.askopenfilename(
+            title="Select cookies.txt",
+            filetypes=[("Cookie files", "*.txt"), ("All files", "*.*")]
+        )
+        if path:
+            self.cookie_file_var.set(path)
 
     def update_name_state(self):
         state = tk.DISABLED if self.use_title_var.get() else tk.NORMAL
@@ -345,8 +396,19 @@ class DownloaderApp:
             )
             return
 
+        cookie_source = self.cookie_source_var.get()
+        cookie_file = self.cookie_file_var.get().strip()
+        if cookie_source == COOKIE_FILE_OPTION and not os.path.isfile(cookie_file):
+            messagebox.showerror(
+                "Error... SENSEI!!",
+                "You picked 'cookies.txt file' but I can't find that file... Use Browse to pick it, Sensei! (¬_¬)"
+            )
+            return
+
         settings = {
             "url": url,
+            "cookie_source": cookie_source,
+            "cookie_file": cookie_file,
             "output_dir": output_dir,
             "fmt": self.format_var.get(),
             "quality": self.quality_var.get(),
@@ -414,6 +476,17 @@ class DownloaderApp:
             "quiet": True,
         }
 
+        # YouTube login cookies
+        if s["cookie_source"] == COOKIE_FILE_OPTION:
+            ydl_opts["cookiefile"] = s["cookie_file"]
+        elif s["cookie_source"] != "None":
+            ydl_opts["cookiesfrombrowser"] = (s["cookie_source"].lower(),)
+
+        # Be gentle with YouTube on playlists to avoid rate limits / bot checks
+        if is_playlist:
+            ydl_opts["sleep_interval"] = 5
+            ydl_opts["max_sleep_interval"] = 10
+
         if fmt == "mp3":
             ydl_opts["postprocessors"] = [
                 {
@@ -443,7 +516,11 @@ class DownloaderApp:
         with YoutubeDL(ydl_opts) as ydl:
             retcode = ydl.download([s["url"]])
 
-        if retcode or logger.errors:
+        if any("not a bot" in e or "Sign in to confirm" in e for e in logger.errors):
+            self.log("\n💡 " + BOT_CHECK_HINT.replace("\n\n", "\n💡 "))
+            self.set_status("YouTube thinks I'm a bot... H-How rude!! (≧Д≦)💢")
+            self.show_error("YouTube bot check... Sensei!!", BOT_CHECK_HINT)
+        elif retcode or logger.errors:
             count = len(logger.errors)
             self.log(f"\n⚠ Done, but {count or 'some'} item(s) failed Sensei... check the log above (；＿；)")
             self.set_status("S-Some of them didn't work... it's not my fault, okay?! (；＿；)")
