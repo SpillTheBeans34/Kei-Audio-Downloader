@@ -466,14 +466,7 @@ class DownloaderApp:
         self.last_poke_line = None
 
         # Kei as the window / taskbar icon
-        try:
-            ico = resource_path("kei.ico")
-            if os.name == "nt" and os.path.isfile(ico):
-                root.iconbitmap(default=ico)
-            else:
-                root.iconphoto(True, self.logo_img)
-        except tk.TclError:
-            pass
+        self.set_window_icon(root)
 
         # File format and quality
         mid_frame = tk.Frame(controls_frame)
@@ -553,6 +546,33 @@ class DownloaderApp:
 
         self.log("✔ Kei is standing by (＾▽＾)")
         self.log("✔ Let's convert some songs... N-not that I wanted to help you in the first place... (≧Д≦)")
+
+    def set_window_icon(self, root):
+        """Give Windows every size in kei.ico so the taskbar icon stays sharp.
+
+        (iconbitmap alone makes Tk pick one size and stretch it, which blurs.)
+        """
+        ico = resource_path("kei.ico")
+        self._icon_images = []  # keep references, or Tk drops the images
+        if HAVE_PIL and os.path.isfile(ico):
+            try:
+                with Image.open(ico) as im:
+                    sizes = sorted(im.ico.sizes(), reverse=True)  # largest first
+                    for size in sizes:
+                        frame = im.ico.getimage(size).convert("RGBA")
+                        self._icon_images.append(ImageTk.PhotoImage(frame))
+                if self._icon_images:
+                    root.iconphoto(True, *self._icon_images)
+                    return
+            except Exception:
+                pass
+        try:
+            if os.name == "nt" and os.path.isfile(ico):
+                root.iconbitmap(default=ico)
+            else:
+                root.iconphoto(True, self.logo_img)
+        except tk.TclError:
+            pass
 
     # -------------------------------------------------------------------------
     # Thread-safe UI helpers
