@@ -50,8 +50,8 @@ IDLE_ALT_FOR = (5, 20)       # seconds an alternate pose is held (random)
 RESULT_FACE_SECONDS = 20
 RESULT_FACES = {"done", "error", "cancelled", "botcheck"}
 
-POKE_SECONDS = 1.5        # how long the poked face stays
-POKE_STREAK_RESET = 3.0   # seconds without a poke before she calms down
+POKE_SECONDS = 2.5        # how long the poked face and line stay
+POKE_STREAK_RESET = 20.0  # seconds without a poke before she calms down
 POKE_ANGRY_AT = 5               # pokes in a row before she gets angry
 POKE_ANGRY_FLUSTERED_AT = 10    # ...then angry AND flustered
 POKE_FLUSTERED_AT = 15          # ...then she gives in and gets shy
