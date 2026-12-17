@@ -28,6 +28,13 @@ jobs:
           New-Item -ItemType Directory -Force ffmpeg | Out-Null
           Get-ChildItem ffmpeg_tmp -Recurse -Include ffmpeg.exe,ffprobe.exe | Copy-Item -Destination ffmpeg
 
+      - name: Download Deno (JavaScript runtime yt-dlp needs for YouTube)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile deno.zip
+          Expand-Archive deno.zip -DestinationPath deno -Force
+          .\deno\deno.exe --version
+
       - name: Build
         run: pyinstaller --noconfirm --clean YT_audio_converter.spec
 
