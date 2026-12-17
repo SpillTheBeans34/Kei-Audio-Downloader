@@ -1,6 +1,9 @@
+import io
 import os
 import re
 import json
+import urllib.request
+import concurrent.futures
 import sys
 import queue
 import random
@@ -11,6 +14,14 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 from yt_dlp import YoutubeDL
+from yt_dlp.postprocessor import PostProcessor
+
+# A windowed app (no console) has no stdout/stderr. Some libraries (spotDL)
+# print progress anyway, which would crash, so send it nowhere instead.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 # Pillow gives smooth transparency and proper animated GIFs. Without it,
 # still PNGs/GIFs work and animated GIFs show their first frame.
@@ -40,6 +51,97 @@ EXPRESSION_FALLBACKS = {
     # no file of its own: uses the blushing "converting" face
     "poked_flustered": "converting",
 }
+
+KEI_SIZE = (360, 450)   # size of Kei's picture (width, height)
+PREVIEW_SIZE = 140      # cover preview box next to the format/quality settings
+
+
+# -----------------------------------------------------------------------------
+# Spotify (via spotDL): Spotify gives the track list + tags + album cover,
+# the audio itself comes from the matching song on YouTube Music.
+# -----------------------------------------------------------------------------
+SPOTIFY_RE = re.compile(r"(open\.spotify\.com/|^spotify:)", re.IGNORECASE)
+
+
+def is_spotify_url(url):
+    return bool(SPOTIFY_RE.search(url.strip()))
+
+
+def spotify_date(date):
+    """'2020-03-20' / '2020-03' / '2020' -> '20200320' style, or None."""
+    digits = re.sub(r"\D", "", date or "")
+    if len(digits) == 8:
+        return digits
+    if len(digits) == 6:
+        return digits + "01"
+    if len(digits) == 4:
+        return digits + "0101"
+    return None
+
+
+_SPOTDL = None                  # created on first Spotify link
+_SPOTDL_LOCK = threading.Lock()
+
+
+class SpotifyMetadataPP(PostProcessor):
+    """Runs right after yt-dlp reads the YouTube video, before anything is
+    saved: replaces the YouTube details with the Spotify track's, so the
+    file name, tags and cover art all come from Spotify."""
+
+    def __init__(self):
+        super().__init__()
+        self.song = None
+        self.position = None
+        self.total = None
+        self.list_name = None
+
+    def run(self, info):
+        song = self.song
+        if song is None:
+            return [], info
+
+        artists = list(getattr(song, "artists", None) or [])
+        main_artist = getattr(song, "artist", None) or (artists[0] if artists else "")
+        info["title"] = info["track"] = song.name
+        info["artist"] = ", ".join(artists) if artists else main_artist
+        info["artists"] = artists or [main_artist]
+        info["album"] = getattr(song, "album_name", None) or info.get("album")
+        info["album_artist"] = getattr(song, "album_artist", None) or main_artist
+        if getattr(song, "track_number", None):
+            info["track_number"] = song.track_number
+        date = spotify_date(getattr(song, "date", None))
+        if date:
+            info["upload_date"] = info["release_date"] = date
+        info["description"] = f"Spotify: {getattr(song, 'url', '')}"
+
+        cover = getattr(song, "cover_url", None)
+        if cover:
+            info["thumbnails"] = [{"url": cover, "id": "spotify"}]
+            info["thumbnail"] = cover
+
+        # Playlist/album position, for the folder, numbering and [3/36]
+        if self.list_name and self.position and self.total:
+            info["playlist_title"] = info["playlist"] = self.list_name
+            info["playlist_index"] = info["playlist_autonumber"] = self.position
+            info["n_entries"] = info["playlist_count"] = self.total
+            info["__last_playlist_index"] = self.total
+        return [], info
+
+
+# Short bracketed groups with non-ASCII characters, i.e. emoticons like
+# (⁄ ⁄•⁄ω⁄•⁄ ⁄) or (≧Д≦). Their spaces become non-breaking spaces so a line
+# never wraps in the middle of one.
+EMOTICON_RE = re.compile(r"\([^()\n]{1,20}\)")
+
+
+def keep_emoticons_together(text):
+    def fix(match):
+        group = match.group(0)
+        if any(ord(ch) > 127 for ch in group):
+            return group.replace(" ", "\u00a0")
+        return group
+    return EMOTICON_RE.sub(fix, text)
+
 
 # Alternate idle poses: any expressions/idle_alt*.png|gif. While idle, Kei
 # switches to one now and then, holds it for a while, then goes back.
@@ -193,12 +295,12 @@ COOKIE_FILE_OPTION = "cookies.txt file"
 COOKIE_SOURCES = ["None", "Firefox", "Edge", "Chrome", "Brave", COOKIE_FILE_OPTION]
 
 HELP_TEXT = """\
-HOW TO USE KEI AUDIO CONVERTER
+HOW TO USE KEI AUDIO DOWNLOADER
 
 Hmph... You don't know how to use me?! Fine, I'll explain it ONCE,
 so read carefully, Sensei! (¬_¬)
 
-1. Paste a YouTube link into the URL box.
+1. Paste a YouTube or Spotify link into the URL box.
 2. Choose an Output Location (Browse). Kei remembers it for next time.
 3. Pick a Format, then press Download.
    Cancel stops after the current step; finished songs are kept.
@@ -227,6 +329,18 @@ after the playlist, numbered in playlist order:
   01 - Song name.flac
 The log shows progress like [3/36]. Kei waits a few seconds between songs
 so YouTube is less likely to block you.
+
+
+SPOTIFY LINKS
+
+Paste a Spotify track, album or playlist link. Kei reads the song list
+from Spotify, finds each song on YouTube Music, and downloads it with
+Spotify's song name, artists, album and album cover. Albums and playlists
+get their own folder automatically. Files are named "Artist - Song".
+
+The audio itself comes from YouTube (Spotify's own audio is locked), so
+once in a while Kei might grab a different version of a song, like a
+live one. Songs she can't find are listed in the log.
 
 
 SKIPPING SONGS YOU ALREADY HAVE
@@ -324,8 +438,9 @@ class KeiLogger:
 class DownloaderApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Kei Audio Converter")
-        self.root.geometry("740x700")
+        self.root.title("Kei Audio Downloader")
+        self.root.geometry("820x820")
+        self.root.minsize(760, 700)
 
         # Tkinter is not thread-safe: the download thread puts UI updates on
         # this queue and the main thread applies them (see process_ui_queue).
@@ -407,36 +522,12 @@ class DownloaderApp:
         # Save the output folder when the window is closed
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
-        # URL
-        tk.Label(root, text="URL").pack()
-        tk.Entry(root, textvariable=self.url_var, width=80).pack()
-
-        # Output Folder
-        folder_frame = tk.Frame(root)
-        folder_frame.pack(pady=5)
-
-        tk.Label(folder_frame, text="Output Location").pack()
-        tk.Entry(folder_frame, textvariable=self.folder_var, width=55).pack(side=tk.LEFT)
-        tk.Button(folder_frame, text="Browse", command=self.browse_folder).pack(side=tk.LEFT)
-
-        # Options
-        tk.Checkbutton(
-            root,
-            text="Use video title as filename",
-            variable=self.use_title_var,
-            command=self.update_name_state
-        ).pack()
-
-        # Custom Name (only active when "use video title" is off)
-        tk.Label(root, text="Custom filename (untick the box above to use)").pack()
-        self.custom_name_entry = tk.Entry(root, textvariable=self.custom_name_var, width=60)
-        self.custom_name_entry.pack()
-
-        tk.Checkbutton(root, text="Playlist", variable=self.playlist_var).pack()
-
-        # Middle row formatting
-        controls_frame = tk.Frame(root)
-        controls_frame.pack(pady=10)
+        # ---------------------------------------------------------------
+        # Layout: Kei on the left, controls on the right,
+        # status / progress / log full-width underneath
+        # ---------------------------------------------------------------
+        top = tk.Frame(root)
+        top.pack(fill=tk.X, padx=14, pady=(10, 4))
 
         # Kei-chan
         # Default face: expressions/idle.png (blank placeholder if it's missing)
@@ -444,9 +535,9 @@ class DownloaderApp:
         if os.path.isfile(idle_path):
             self.logo_img = tk.PhotoImage(file=idle_path)
         else:
-            self.logo_img = tk.PhotoImage(width=200, height=249)
-        self.kei_label = tk.Label(controls_frame, image=self.logo_img, cursor="hand2")
-        self.kei_label.pack(side=tk.LEFT, padx=0)
+            self.logo_img = tk.PhotoImage(width=KEI_SIZE[0], height=KEI_SIZE[1])
+        self.kei_label = tk.Label(top, image=self.logo_img, cursor="hand2", bd=0)
+        self.kei_label.pack(side=tk.LEFT, anchor=tk.N)
         self.kei_label.bind("<Button-1>", self.poke)
 
         # Expressions (see EXPRESSION_FALLBACKS) and poke state
@@ -468,75 +559,142 @@ class DownloaderApp:
         # Kei as the window / taskbar icon
         self.set_window_icon(root)
 
-        # File format and quality
-        mid_frame = tk.Frame(controls_frame)
-        mid_frame.pack(side=tk.LEFT, padx=20)
+        # Controls column
+        form = tk.Frame(top)
+        form.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(18, 0))
+        form.columnconfigure(0, weight=1)
 
-        tk.Label(mid_frame, text="Format").pack()
+        heading = ("Segoe UI", 10, "bold")
+        row = 0
+
+        # URL
+        tk.Label(form, text="URL (YouTube or Spotify)", font=heading).grid(row=row, column=0, sticky="w"); row += 1
+        tk.Entry(form, textvariable=self.url_var).grid(row=row, column=0, sticky="ew", ipady=3); row += 1
+
+        # Output Folder
+        tk.Label(form, text="Output Location", font=heading).grid(row=row, column=0, sticky="w", pady=(10, 0)); row += 1
+        folder_frame = tk.Frame(form)
+        folder_frame.grid(row=row, column=0, sticky="ew"); row += 1
+        folder_frame.columnconfigure(0, weight=1)
+        tk.Entry(folder_frame, textvariable=self.folder_var).grid(row=0, column=0, sticky="ew", ipady=3)
+        tk.Button(folder_frame, text="Browse", command=self.browse_folder).grid(row=0, column=1, padx=(6, 0))
+
+        # Options
+        tk.Checkbutton(
+            form,
+            text="Use video title as filename",
+            variable=self.use_title_var,
+            command=self.update_name_state
+        ).grid(row=row, column=0, sticky="w", pady=(10, 0)); row += 1
+
+        # Custom Name (only active when "use video title" is off)
+        tk.Label(form, text="Custom filename (untick the box above to use)").grid(row=row, column=0, sticky="w"); row += 1
+        self.custom_name_entry = tk.Entry(form, textvariable=self.custom_name_var)
+        self.custom_name_entry.grid(row=row, column=0, sticky="ew", ipady=3); row += 1
+
+        tk.Checkbutton(form, text="Playlist", variable=self.playlist_var).grid(row=row, column=0, sticky="w", pady=(6, 0)); row += 1
+
+        # Format + quality stacked on the left, big cover preview on the right
+        fmt_frame = tk.Frame(form)
+        fmt_frame.grid(row=row, column=0, sticky="ew", pady=(12, 0)); row += 1
+        fmt_frame.columnconfigure(1, weight=1)
+
+        tk.Label(fmt_frame, text="Format", font=heading).grid(row=0, column=0, sticky="sw")
         self.format_box = ttk.Combobox(
-            mid_frame,
+            fmt_frame,
             textvariable=self.format_var,
             values=FORMATS,
             state="readonly",
-            width=10
+            width=18
         )
-        self.format_box.pack()
+        self.format_box.grid(row=1, column=0, sticky="nw")
         self.format_box.bind("<<ComboboxSelected>>", self.update_quality_options)
 
-        self.quality_label = tk.Label(mid_frame, text="Compression / Bitrate")
-        self.quality_label.pack()
-
+        self.quality_label = tk.Label(fmt_frame, text="Compression / Bitrate", font=heading)
+        self.quality_label.grid(row=2, column=0, sticky="sw", pady=(14, 0))
         self.quality_box = ttk.Combobox(
-            mid_frame,
+            fmt_frame,
             textvariable=self.quality_var,
             state="readonly",
-            width=10
+            width=18
         )
-        self.quality_box.pack()
+        self.quality_box.grid(row=3, column=0, sticky="nw")
 
-        # Download
-        btn_frame = tk.Frame(controls_frame)
-        btn_frame.pack(side=tk.LEFT, padx=20)
+        # Cover preview of the song currently being worked on
+        self._preview_blank = tk.PhotoImage(width=PREVIEW_SIZE, height=PREVIEW_SIZE)
+        self._preview_img = None
+        self._preview_token = 0
+        self.preview_label = tk.Label(
+            fmt_frame,
+            image=self._preview_blank,
+            text="♪",
+            compound="center",
+            bg="#FFE3EF",
+            fg="#E73B7F",
+            font=("Segoe UI", 36, "bold"),
+            bd=1,
+            relief="solid",
+        )
+        # rows 0-3 = beside both dropdowns, centred in the space to their right
+        self.preview_label.grid(row=0, column=1, rowspan=4, padx=(12, 0))
+        tk.Label(
+            fmt_frame,
+            text="(song cover)",
+            fg="#888888",
+            font=("Segoe UI", 8),
+        ).grid(row=4, column=1, padx=(12, 0))  # centred under the cover box
+        # rows 0-3 share the cover's height, so the dropdowns sit centred beside it
+        for r in range(4):
+            fmt_frame.rowconfigure(r, weight=1)
 
+        # Download / Cancel
         self.download_btn = tk.Button(
-            btn_frame,
+            form,
             text="Download (≧Д≦)",
             command=self.start_download,
-            width=16,
-            height=4,
             bg="#E73B7F",
             fg="white",
+            activebackground="#C2185B",
+            activeforeground="white",
             disabledforeground="#FFC0DE",
-            font=("Consolas", 12, "bold")
+            font=("Segoe UI", 14, "bold")
         )
-        self.download_btn.pack()
+        self.download_btn.grid(row=row, column=0, sticky="ew", pady=(14, 0), ipady=6); row += 1
 
         self.cancel_btn = tk.Button(
-            btn_frame,
+            form,
             text="Cancel",
             command=self.cancel_download,
-            width=16,
             state=tk.DISABLED,
-            font=("Consolas", 10)
+            font=("Segoe UI", 10)
         )
-        self.cancel_btn.pack(pady=(6, 0))
+        self.cancel_btn.grid(row=row, column=0, sticky="ew", pady=(6, 0)); row += 1
 
-        # Progress
+        # Status line: darker pink, bold, wraps instead of being cut off,
+        # and always 2 lines tall so the window doesn't jump around
         self.progress_label = tk.Label(
             root,
-            text="Come on Sensei... N-Not like I'm waiting to convert files for you...",
-            fg="#FF7CB0",
-            font=("Consolas", 11, "italic")
+            text=keep_emoticons_together("Come on Sensei... N-Not like I'm waiting to convert files for you..."),
+            fg="#C2185B",
+            font=("Segoe UI", 11, "bold"),
+            height=2,
+            justify=tk.CENTER,
+            wraplength=740
         )
-        self.progress_label.pack(pady=5)
+        self.progress_label.pack(fill=tk.X, padx=14, pady=(8, 0))
         self._real_status = self.progress_label.cget("text")
+        # keep the wrap width in step with the window width
+        self.progress_label.bind(
+            "<Configure>",
+            lambda e: self.progress_label.config(wraplength=max(e.width - 20, 200))
+        )
 
-        self.progress = ttk.Progressbar(root, length=600, mode="determinate", style="Custom.Horizontal.TProgressbar")
-        self.progress.pack(pady=5)
+        self.progress = ttk.Progressbar(root, mode="determinate", style="Custom.Horizontal.TProgressbar")
+        self.progress.pack(fill=tk.X, padx=14, pady=(4, 6))
 
-        # Console Log
-        self.log_box = ScrolledText(root, height=12)
-        self.log_box.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # Console Log: wraps at word boundaries so emoticons stay whole
+        self.log_box = ScrolledText(root, height=9, wrap=tk.WORD, font=("Segoe UI", 10))
+        self.log_box.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 12))
 
         # Startup: restore last format + quality
         self.update_quality_options(keep=self.settings.get("quality"))
@@ -594,7 +752,7 @@ class DownloaderApp:
         self.root.after(50, self.process_ui_queue)
 
     def _append_log(self, msg):
-        self.log_box.insert(tk.END, msg + "\n")
+        self.log_box.insert(tk.END, keep_emoticons_together(msg) + "\n")
         self.log_box.see(tk.END)
 
     def log(self, msg):
@@ -607,7 +765,7 @@ class DownloaderApp:
         # Remember the real status so it comes back after a poke reaction
         self._real_status = text
         if not self.poking:
-            self.progress_label.config(text=text)
+            self.progress_label.config(text=keep_emoticons_together(text))
 
     # -------------------------------------------------------------------------
     # Expressions + poking
@@ -748,7 +906,7 @@ class DownloaderApp:
 
         self.poking = True
         self.show_expression(face)
-        self.progress_label.config(text=line)
+        self.progress_label.config(text=keep_emoticons_together(line))
 
         if self._poke_job is not None:
             self.root.after_cancel(self._poke_job)
@@ -758,7 +916,7 @@ class DownloaderApp:
         self._poke_job = None
         self.poking = False
         self.show_expression(self.base_expression)
-        self.progress_label.config(text=self._real_status)
+        self.progress_label.config(text=keep_emoticons_together(self._real_status))
         if self.base_expression == "idle" and self._idle_alt_job is None:
             self._schedule_idle_alt()
 
@@ -921,6 +1079,7 @@ class DownloaderApp:
                 self.current_video = title
                 pos = self.playlist_position(info)
                 self.set_expression("downloading")
+                self.ui(self.start_preview, info.get("thumbnail"))
                 self.log(f"\n⏳⬇ {pos}Downloading: {title}... D-Don't rush me! (≧Д≦)")
                 if pos:
                     self.set_status(f"Song {pos.strip(' []').replace('/', ' of ')}... Thank me later Sensei... Hey! Don't poke me! (≧Д≦)💢")
@@ -1072,6 +1231,7 @@ class DownloaderApp:
         self.download_btn.config(state=tk.DISABLED)
         self.cancel_btn.config(state=tk.NORMAL)
         self._apply_expression("downloading")
+        self.clear_preview()
         self.progress["value"] = 0
         threading.Thread(target=self.download, args=(settings,), daemon=True).start()
 
@@ -1101,17 +1261,164 @@ class DownloaderApp:
         self.download_btn.config(state=tk.NORMAL)
         self.cancel_btn.config(state=tk.DISABLED)
 
+    # -------------------------------------------------------------------------
+    # Spotify
+    # -------------------------------------------------------------------------
+    def get_spotdl(self):
+        """Create spotDL once (its Spotify client can only be set up once)."""
+        global _SPOTDL
+        with _SPOTDL_LOCK:
+            if _SPOTDL is None:
+                from spotdl import Spotdl
+                from spotdl.utils.config import DOWNLOADER_OPTIONS, SPOTIFY_OPTIONS
+
+                settings = dict(DOWNLOADER_OPTIONS)
+                settings.update({
+                    "ffmpeg": os.path.join(self.ffmpeg_path, FFMPEG_EXE),
+                    "simple_tui": True,
+                    "log_level": "ERROR",
+                    "lyrics_providers": [],
+                    "threads": 4,
+                })
+                _SPOTDL = Spotdl(
+                    client_id=SPOTIFY_OPTIONS["client_id"],
+                    client_secret=SPOTIFY_OPTIONS["client_secret"],
+                    headless=True,
+                    downloader_settings=settings,
+                )
+            return _SPOTDL
+
+    def match_spotify(self, url, logger):
+        """Read a Spotify link and find each song on YouTube Music.
+
+        Returns (list of (song, youtube_url, position, total), list name or None).
+        """
+        self.log("🎧 A Spotify link? Fine... I'll find every song on YouTube for you. Don't expect me to be fast! (￣^￣)")
+        self.set_status("Reading your Spotify link... W-Wait a second! (≧Д≦)")
+
+        try:
+            sd = self.get_spotdl()
+        except ImportError:
+            msg = "spotDL isn't inside me, so I can't read Spotify links... Rebuild me with the new build file, Sensei! (≧Д≦)💢"
+            self.log("❌ " + msg)
+            logger.errors.append(msg)
+            return [], None
+
+        try:
+            songs = sd.search([url])
+        except Exception as e:
+            msg = f"Uwaa... Spotify wouldn't tell me the songs! {e} (；＿；)"
+            self.log("❌ " + msg)
+            logger.errors.append(msg)
+            return [], None
+
+        if not songs:
+            msg = "That Spotify link is empty... or Spotify is hiding it from me! (・_・;)"
+            self.log("❌ " + msg)
+            logger.errors.append(msg)
+            return [], None
+
+        total = len(songs)
+        list_name = getattr(songs[0], "list_name", None)
+        if total > 1 and not list_name:
+            list_name = "Spotify"
+        where = f" in {list_name}" if list_name else ""
+        self.log(f"🎧 I found {total} song(s){where}... Now I'll hunt them down on YouTube Music! (・_・;)")
+
+        found = [None] * total
+        done = 0
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        try:
+            futures = {executor.submit(sd.downloader.search, song): i for i, song in enumerate(songs)}
+            for future in concurrent.futures.as_completed(futures):
+                if self.cancel_event.is_set():
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    raise CancelledByUser()
+                i = futures[future]
+                song = songs[i]
+                label = f"{getattr(song, 'artist', '')} - {song.name}".strip(" -")
+                try:
+                    found[i] = future.result()
+                except Exception:
+                    msg = f"I couldn't find {label} on YouTube... I looked everywhere, okay?! (；＿；)"
+                    self.log("❌ " + msg)
+                    logger.errors.append(msg)
+                done += 1
+                self.set_status(f"Searching YouTube Music... {done}/{total} D-Don't rush me! (≧Д≦)")
+                self.set_progress(done / total * 100)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        pairs = []
+        for i, (song, yt_url) in enumerate(zip(songs, found), start=1):
+            if yt_url:
+                position = getattr(song, "list_position", None) or i
+                list_total = getattr(song, "list_length", None) or total
+                pairs.append((song, yt_url, position, list_total))
+        return pairs, list_name
+
+    # -------------------------------------------------------------------------
+    # Cover preview
+    # -------------------------------------------------------------------------
+    def clear_preview(self):
+        self._preview_token += 1
+        self._preview_img = None
+        self.preview_label.config(image=self._preview_blank, text="♪")
+
+    def start_preview(self, url):
+        """Fetch a song's thumbnail in the background and show it."""
+        self._preview_token += 1
+        token = self._preview_token
+        if not url or not HAVE_PIL:
+            return
+        threading.Thread(target=self._fetch_preview, args=(url, token), daemon=True).start()
+
+    def _fetch_preview(self, url, token):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = resp.read(8_000_000)
+        except Exception:
+            return  # no preview is fine
+        self.ui(self._show_preview, data, token)
+
+    def _show_preview(self, data, token):
+        if token != self._preview_token:
+            return  # a newer song has started since
+        try:
+            im = Image.open(io.BytesIO(data)).convert("RGBA")
+            side = min(im.size)
+            left = (im.width - side) // 2
+            top = (im.height - side) // 2
+            im = im.crop((left, top, left + side, top + side))
+            im = im.resize((PREVIEW_SIZE, PREVIEW_SIZE), Image.LANCZOS)
+            self._preview_img = ImageTk.PhotoImage(im)
+            self.preview_label.config(image=self._preview_img, text="")
+        except Exception:
+            pass
+
     def _run_download(self, s):
         output_dir = s["output_dir"]
         fmt = s["fmt"]
         quality = s["quality"]
         is_playlist = s["is_playlist"]
 
+        logger = KeiLogger(self)
+
+        # Spotify: read the track list and find each song on YouTube first
+        spotify = is_spotify_url(s["url"])
+        spotify_pairs, spotify_list = [], None
+        if spotify:
+            spotify_pairs, spotify_list = self.match_spotify(s["url"], logger)
+            is_playlist = bool(spotify_list)  # albums/playlists get a folder
+
         # Output filename template
-        if s["use_title"]:
-            name = "%(title)s"
-        else:
+        if not s["use_title"]:
             name = s["custom_name"]
+        elif spotify:
+            name = "%(artist)s - %(track)s"   # Spotify: "Artist - Song"
+        else:
+            name = "%(title)s"
 
         if is_playlist:
             outtmpl = str(output_dir / "%(playlist_title)s" / f"%(playlist_index)s - {name}.%(ext)s")
@@ -1119,8 +1426,6 @@ class DownloaderApp:
             outtmpl = str(output_dir / f"{name}.%(ext)s")
 
         self.log("\n⬇ Why do you want to listen to this anyway... N-Not like I care... (⁄ ⁄•⁄-⁄•⁄ ⁄)")
-
-        logger = KeiLogger(self)
 
         ydl_opts = {
             "format": "bestaudio[ext=webm]/bestaudio",
@@ -1130,7 +1435,8 @@ class DownloaderApp:
                 "pl_thumbnail": "",
             },
             "ffmpeg_location": self.ffmpeg_path,
-            "noplaylist": not is_playlist,
+            # Spotify songs are fetched one YouTube video at a time
+            "noplaylist": spotify or not is_playlist,
             "restrictfilenames": False,
             "windowsfilenames": True,
             "no_warnings": False,
@@ -1236,7 +1542,20 @@ class DownloaderApp:
             ]
 
         with YoutubeDL(ydl_opts) as ydl:
-            retcode = ydl.download([s["url"]])
+            if spotify:
+                # swap in Spotify's name/artist/album/cover before saving
+                spotify_pp = SpotifyMetadataPP()
+                ydl.add_post_processor(spotify_pp, when="pre_process")
+                retcode = 0 if spotify_pairs else 1
+                for song, yt_url, position, total in spotify_pairs:
+                    self.check_cancelled()
+                    spotify_pp.song = song
+                    spotify_pp.position = position
+                    spotify_pp.total = total
+                    spotify_pp.list_name = spotify_list
+                    retcode = ydl.download([yt_url]) or retcode
+            else:
+                retcode = ydl.download([s["url"]])
 
         if any("not a bot" in e or "Sign in to confirm" in e for e in logger.errors):
             self.log("\n💡 " + BOT_CHECK_HINT.replace("\n\n", "\n💡 "))
