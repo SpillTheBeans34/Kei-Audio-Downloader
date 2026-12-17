@@ -2,6 +2,7 @@ import io
 import os
 import re
 import json
+import urllib.parse
 import urllib.request
 import concurrent.futures
 import sys
@@ -61,6 +62,23 @@ PREVIEW_SIZE = 140      # cover preview box next to the format/quality settings
 # the audio itself comes from the matching song on YouTube Music.
 # -----------------------------------------------------------------------------
 SPOTIFY_RE = re.compile(r"(open\.spotify\.com/|^spotify:)", re.IGNORECASE)
+
+
+def is_playlist_url(url):
+    """True for a YouTube / YouTube Music playlist page (…/playlist?list=…).
+
+    A video link that happens to be in a playlist (watch?v=…&list=…) is not
+    counted: for those the Playlist box decides whether to get the whole list.
+    """
+    try:
+        parts = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return False
+    host = parts.netloc.lower()
+    if "youtube.com" not in host:
+        return False
+    query = urllib.parse.parse_qs(parts.query)
+    return "list" in query and "v" not in query and parts.path.rstrip("/") in ("/playlist", "/browse")
 
 
 def is_spotify_url(url):
@@ -324,11 +342,15 @@ Every format except wav gets the title, artist and square cover art.
 
 PLAYLISTS
 
-Tick "Playlist" and paste a playlist link. Songs go into a folder named
-after the playlist, numbered in playlist order:
+Paste a playlist link. Songs go into a folder named after the playlist,
+numbered in playlist order:
   01 - Song name.flac
 The log shows progress like [3/36]. Kei waits a few seconds between songs
 so YouTube is less likely to block you.
+
+Playlist links (youtube.com/playlist?list=...) are spotted automatically.
+For a link to ONE video inside a playlist (watch?v=...&list=...), tick
+"Playlist" to get the whole playlist, or leave it unticked for just that song.
 
 
 SPOTIFY LINKS
@@ -1423,6 +1445,11 @@ class DownloaderApp:
         is_playlist = s["is_playlist"]
 
         logger = KeiLogger(self)
+
+        # A playlist link gets its own folder even if the Playlist box is unticked
+        if not is_playlist and is_playlist_url(s["url"]):
+            is_playlist = True
+            self.log("📁 That's a playlist link... I'll put the songs in their own folder for you. You forgot to tick Playlist, didn't you? (¬_¬)")
 
         # Spotify: read the track list and find each song on YouTube first
         spotify = is_spotify_url(s["url"])
