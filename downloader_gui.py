@@ -699,7 +699,7 @@ class DownloaderApp:
         # and always 2 lines tall so the window doesn't jump around
         self.progress_label = tk.Label(
             root,
-            text=keep_emoticons_together("Come on Sensei... N-Not like I'm waiting to convert files for you..."),
+            text=keep_emoticons_together("Come on Sensei... N-Not like I'm waiting to download songs for you..."),
             fg="#C2185B",
             font=("Segoe UI", 11, "bold"),
             height=2,
@@ -728,7 +728,7 @@ class DownloaderApp:
         self.process_ui_queue()
 
         self.log("✔ Kei is standing by (＾▽＾)")
-        self.log("✔ Let's convert some songs... N-not that I wanted to help you in the first place... (≧Д≦)")
+        self.log("✔ Let's download some songs... N-not that I wanted to help you in the first place... (≧Д≦)")
 
     def set_window_icon(self, root):
         """Give Windows every size in kei.ico so the taskbar icon stays sharp.
@@ -1150,7 +1150,7 @@ class DownloaderApp:
             self.log("💾 Saved, Sensei... Don't lose it! (¬_¬)")
             self.log(f"[Downloaded: {title}]")
         elif pp == "EmbedThumbnail":
-            self.log("💾 Done, with cover art and everything! Praise me, Sensei... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
+            self.log("💾 Done! Will you praise me now... Sensei... (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)")
             self.log(f"[Downloaded: {title}]")
             # cover art is inside the song now: the image files can go
             # (deleted at the end, so yt-dlp's own cleanup isn't disturbed)
